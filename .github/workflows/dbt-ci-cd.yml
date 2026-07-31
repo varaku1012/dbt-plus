@@ -1,0 +1,410 @@
+name: dbt CI/CD Pipeline
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: 'Target environment'
+        required: true
+        default: 'qa'
+        type: choice
+        options:
+          - qa
+          - prod
+      dry_run:
+        description: 'Dry run mode (validation only)'
+        required: false
+        default: true
+        type: boolean
+      group:
+        description: 'Load specific group (leave empty for all)'
+        required: false
+        type: string
+      force_reload:
+        description: 'Force reload (ignore idempotency)'
+        required: false
+        default: false
+        type: boolean
+
+env:
+  DBT_VERSION: '1.7.0'
+  PYTHON_VERSION: '3.11'
+
+jobs:
+  # ============================================================================
+  # PR VALIDATION - Runs on all pull requests
+  # ============================================================================
+  lint-and-validate:
+    name: Lint & Validate
+    runs-on: ubuntu-latest
+    if: github.event_name == 'pull_request'
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: 'pip'
+
+      - name: Install dependencies
+        run: |
+          pip install --upgrade pip
+          pip install dbt-snowflake==${{ env.DBT_VERSION }}
+          pip install sqlfluff sqlfluff-templater-dbt
+
+      - name: SQLFluff Lint
+        run: |
+          sqlfluff lint macros/ --dialect snowflake || true
+        continue-on-error: true
+
+      - name: dbt Deps
+        run: dbt deps
+
+      - name: dbt Compile (Syntax Check)
+        env:
+          SNOWFLAKE_ACCOUNT: ${{ secrets.SNOWFLAKE_ACCOUNT }}
+          SNOWFLAKE_USER: ${{ secrets.SNOWFLAKE_USER }}
+          SNOWFLAKE_PASSWORD: ${{ secrets.SNOWFLAKE_PASSWORD }}
+        run: dbt compile --target dev
+
+  # ============================================================================
+  # QA DEPLOYMENT - Auto-deploys on merge to main
+  # ============================================================================
+  deploy-qa:
+    name: Deploy to QA
+    runs-on: ubuntu-latest
+    if: |
+      (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'workflow_dispatch' && github.event.inputs.environment == 'qa')
+    environment: qa
+
+    outputs:
+      run_id: ${{ steps.load.outputs.run_id }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: 'pip'
+
+      - name: Install dbt
+        run: |
+          pip install --upgrade pip
+          pip install dbt-snowflake==${{ env.DBT_VERSION }}
+
+      - name: dbt Deps
+        run: dbt deps
+
+      - name: dbt Debug (Connection Test)
+        env:
+          SNOWFLAKE_ACCOUNT: ${{ secrets.SNOWFLAKE_ACCOUNT_QA }}
+          SNOWFLAKE_USER: ${{ secrets.SNOWFLAKE_USER_QA }}
+          SNOWFLAKE_PASSWORD: ${{ secrets.SNOWFLAKE_PASSWORD_QA }}
+          SNOWFLAKE_DATABASE: ANALYTICS_QA
+          SNOWFLAKE_WAREHOUSE: DBT_WH_QA
+          SNOWFLAKE_ROLE: DBT_ROLE_QA
+        run: dbt debug --target qa
+
+      - name: Load Seed Data
+        env:
+          SNOWFLAKE_ACCOUNT: ${{ secrets.SNOWFLAKE_ACCOUNT_QA }}
+          SNOWFLAKE_USER: ${{ secrets.SNOWFLAKE_USER_QA }}
+          SNOWFLAKE_PASSWORD: ${{ secrets.SNOWFLAKE_PASSWORD_QA }}
+          SNOWFLAKE_DATABASE: ANALYTICS_QA
+          SNOWFLAKE_WAREHOUSE: DBT_WH_QA
+          SNOWFLAKE_ROLE: DBT_ROLE_QA
+        run: dbt seed --target qa --full-refresh
+
+      - name: Run dbt Tests
+        env:
+          SNOWFLAKE_ACCOUNT: ${{ secrets.SNOWFLAKE_ACCOUNT_QA }}
+          SNOWFLAKE_USER: ${{ secrets.SNOWFLAKE_USER_QA }}
+          SNOWFLAKE_PASSWORD: ${{ secrets.SNOWFLAKE_PASSWORD_QA }}
+          SNOWFLAKE_DATABASE: ANALYTICS_QA
+          SNOWFLAKE_WAREHOUSE: DBT_WH_QA
+          SNOWFLAKE_ROLE: DBT_ROLE_QA
+        run: dbt test --target qa
+
+      - name: Build Load Args
+        id: args
+        run: |
+          ARGS=""
+
+          # Determine dry_run setting
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            DRY_RUN="${{ github.event.inputs.dry_run }}"
+          else
+            DRY_RUN="true"  # Default to dry_run for auto-deploys
+          fi
+
+          if [[ "$DRY_RUN" == "true" ]]; then
+            ARGS="dry_run: true"
+          fi
+
+          # Add group if specified
+          if [[ -n "${{ github.event.inputs.group }}" ]]; then
+            if [[ -n "$ARGS" ]]; then
+              ARGS="$ARGS, group: '${{ github.event.inputs.group }}'"
+            else
+              ARGS="group: '${{ github.event.inputs.group }}'"
+            fi
+          fi
+
+          # Add force_reload if specified
+          if [[ "${{ github.event.inputs.force_reload }}" == "true" ]]; then
+            if [[ -n "$ARGS" ]]; then
+              ARGS="$ARGS, force_reload: true"
+            else
+              ARGS="force_reload: true"
+            fi
+          fi
+
+          echo "args={$ARGS}" >> $GITHUB_OUTPUT
+          echo "Generated args: {$ARGS}"
+
+      - name: Run Load Files
+        id: load
+        env:
+          SNOWFLAKE_ACCOUNT: ${{ secrets.SNOWFLAKE_ACCOUNT_QA }}
+          SNOWFLAKE_USER: ${{ secrets.SNOWFLAKE_USER_QA }}
+          SNOWFLAKE_PASSWORD: ${{ secrets.SNOWFLAKE_PASSWORD_QA }}
+          SNOWFLAKE_DATABASE: ANALYTICS_QA
+          SNOWFLAKE_WAREHOUSE: DBT_WH_QA
+          SNOWFLAKE_ROLE: DBT_ROLE_QA
+        run: |
+          echo "Running with args: ${{ steps.args.outputs.args }}"
+          dbt run-operation load_files --target qa --args '${{ steps.args.outputs.args }}'
+
+      - name: Upload dbt Artifacts
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: dbt-artifacts-qa
+          path: |
+            target/
+            logs/
+          retention-days: 7
+
+  # ============================================================================
+  # INTEGRATION TESTS - Runs after QA deployment
+  # ============================================================================
+  integration-tests:
+    name: Integration Tests
+    runs-on: ubuntu-latest
+    needs: deploy-qa
+    environment: qa
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: 'pip'
+
+      - name: Install test dependencies
+        run: |
+          pip install --upgrade pip
+          pip install pytest hypothesis snowflake-connector-python
+
+      - name: Run Property Tests
+        env:
+          SNOWFLAKE_ACCOUNT: ${{ secrets.SNOWFLAKE_ACCOUNT_QA }}
+          SNOWFLAKE_USER: ${{ secrets.SNOWFLAKE_USER_QA }}
+          SNOWFLAKE_PASSWORD: ${{ secrets.SNOWFLAKE_PASSWORD_QA }}
+          SNOWFLAKE_DATABASE: ANALYTICS_QA
+        run: |
+          pytest tests/property_tests/ -v --tb=short --junitxml=test-results.xml
+        continue-on-error: true
+
+      - name: Upload Test Results
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: test-results
+          path: test-results.xml
+          retention-days: 7
+
+  # ============================================================================
+  # VALIDATE DEPLOYMENT - Checks run summary for failures
+  # ============================================================================
+  validate-deployment:
+    name: Validate Deployment
+    runs-on: ubuntu-latest
+    needs: deploy-qa
+    environment: qa
+
+    steps:
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install Snowflake connector
+        run: pip install snowflake-connector-python
+
+      - name: Check Run Summary
+        env:
+          SNOWFLAKE_ACCOUNT: ${{ secrets.SNOWFLAKE_ACCOUNT_QA }}
+          SNOWFLAKE_USER: ${{ secrets.SNOWFLAKE_USER_QA }}
+          SNOWFLAKE_PASSWORD: ${{ secrets.SNOWFLAKE_PASSWORD_QA }}
+        run: |
+          python << 'EOF'
+          import snowflake.connector
+          import os
+          import sys
+
+          conn = snowflake.connector.connect(
+              account=os.environ['SNOWFLAKE_ACCOUNT'],
+              user=os.environ['SNOWFLAKE_USER'],
+              password=os.environ['SNOWFLAKE_PASSWORD'],
+              database='ANALYTICS_QA',
+              schema='config'
+          )
+
+          cur = conn.cursor()
+
+          # Get latest run summary
+          cur.execute('''
+              SELECT
+                  run_id,
+                  total_mappings_processed,
+                  success_count,
+                  failed_count,
+                  skipped_count,
+                  run_status,
+                  run_duration_seconds
+              FROM config.dbt_run_summary
+              ORDER BY run_started_at DESC
+              LIMIT 1
+          ''')
+
+          row = cur.fetchone()
+
+          if row:
+              print(f"Run ID: {row[0]}")
+              print(f"Total Mappings: {row[1]}")
+              print(f"Success: {row[2]}")
+              print(f"Failed: {row[3]}")
+              print(f"Skipped: {row[4]}")
+              print(f"Status: {row[5]}")
+              print(f"Duration: {row[6]}s")
+
+              if row[3] > 0:  # failed_count > 0
+                  print(f"\n::error::Deployment had {row[3]} failures!")
+                  sys.exit(1)
+              else:
+                  print("\n::notice::Deployment validation passed!")
+          else:
+              print("::warning::No run summary found")
+
+          conn.close()
+          EOF
+
+  # ============================================================================
+  # PRODUCTION DEPLOYMENT - Manual trigger only
+  # ============================================================================
+  deploy-prod:
+    name: Deploy to Production
+    runs-on: ubuntu-latest
+    if: github.event_name == 'workflow_dispatch' && github.event.inputs.environment == 'prod'
+    environment: prod
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: 'pip'
+
+      - name: Install dbt
+        run: |
+          pip install --upgrade pip
+          pip install dbt-snowflake==${{ env.DBT_VERSION }}
+
+      - name: dbt Deps
+        run: dbt deps
+
+      - name: dbt Debug (Connection Test)
+        env:
+          SNOWFLAKE_ACCOUNT: ${{ secrets.SNOWFLAKE_ACCOUNT_PROD }}
+          SNOWFLAKE_USER: ${{ secrets.SNOWFLAKE_USER_PROD }}
+          SNOWFLAKE_PASSWORD: ${{ secrets.SNOWFLAKE_PASSWORD_PROD }}
+          SNOWFLAKE_DATABASE: ANALYTICS
+          SNOWFLAKE_WAREHOUSE: DBT_WH
+          SNOWFLAKE_ROLE: DBT_ROLE
+        run: dbt debug --target prod
+
+      - name: Run dbt Tests
+        env:
+          SNOWFLAKE_ACCOUNT: ${{ secrets.SNOWFLAKE_ACCOUNT_PROD }}
+          SNOWFLAKE_USER: ${{ secrets.SNOWFLAKE_USER_PROD }}
+          SNOWFLAKE_PASSWORD: ${{ secrets.SNOWFLAKE_PASSWORD_PROD }}
+          SNOWFLAKE_DATABASE: ANALYTICS
+          SNOWFLAKE_WAREHOUSE: DBT_WH
+          SNOWFLAKE_ROLE: DBT_ROLE
+        run: dbt test --target prod
+
+      - name: Build Load Args
+        id: args
+        run: |
+          ARGS=""
+
+          if [[ "${{ github.event.inputs.dry_run }}" == "true" ]]; then
+            ARGS="dry_run: true"
+          fi
+
+          if [[ -n "${{ github.event.inputs.group }}" ]]; then
+            if [[ -n "$ARGS" ]]; then
+              ARGS="$ARGS, group: '${{ github.event.inputs.group }}'"
+            else
+              ARGS="group: '${{ github.event.inputs.group }}'"
+            fi
+          fi
+
+          if [[ "${{ github.event.inputs.force_reload }}" == "true" ]]; then
+            if [[ -n "$ARGS" ]]; then
+              ARGS="$ARGS, force_reload: true"
+            else
+              ARGS="force_reload: true"
+            fi
+          fi
+
+          echo "args={$ARGS}" >> $GITHUB_OUTPUT
+
+      - name: Run Load Files
+        env:
+          SNOWFLAKE_ACCOUNT: ${{ secrets.SNOWFLAKE_ACCOUNT_PROD }}
+          SNOWFLAKE_USER: ${{ secrets.SNOWFLAKE_USER_PROD }}
+          SNOWFLAKE_PASSWORD: ${{ secrets.SNOWFLAKE_PASSWORD_PROD }}
+          SNOWFLAKE_DATABASE: ANALYTICS
+          SNOWFLAKE_WAREHOUSE: DBT_WH
+          SNOWFLAKE_ROLE: DBT_ROLE
+        run: |
+          dbt run-operation load_files --target prod --args '${{ steps.args.outputs.args }}'
+
+      - name: Upload dbt Artifacts
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: dbt-artifacts-prod
+          path: |
+            target/
+            logs/
+          retention-days: 30

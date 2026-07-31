@@ -1,0 +1,30 @@
+# dbt
+target/
+dbt_packages/
+logs/
+dbt_modules/
+
+# Credentials - NEVER commit these
+profiles.yml
+.env
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+venv/
+env/
+ENV/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~

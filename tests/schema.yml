@@ -1,0 +1,22 @@
+version: 2
+
+# ============================================================================
+# Custom dbt Tests for Control Table Validation
+# ============================================================================
+
+tests:
+  - name: assert_incremental_has_unique_keys
+    description: |
+      **Feature: dbt-adls-snowflake-loader, Property 5: INCREMENTAL mode unique key requirement**
+      **Validates: Requirements 2.8**
+      
+      Validates that all active mappings with load_mode='INCREMENTAL' have
+      non-null and non-empty unique_key_columns defined.
+      
+      This test prevents runtime errors during MERGE operations by ensuring
+      the required configuration is present before execution.
+    
+    config:
+      severity: error
+      error_if: ">0"
+      warn_if: ">0"

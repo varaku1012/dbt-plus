@@ -1,0 +1,11 @@
+# Ignore dbt build artifacts
+target/
+dbt_packages/
+dbt_modules/
+logs/
+
+# Ignore test files
+tests/
+
+# Ignore snapshots (if not used)
+snapshots/

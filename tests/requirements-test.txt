@@ -1,0 +1,27 @@
+# Test dependencies for dbt-plus
+# Install: pip install -r tests/requirements-test.txt
+
+# Core testing framework
+pytest>=7.0.0
+pytest-cov>=4.0.0
+pytest-xdist>=3.0.0  # Parallel test execution
+
+# Property-based testing
+hypothesis>=6.0.0
+
+# Snowflake connector (for integration tests)
+snowflake-connector-python>=3.0.0
+
+# Test utilities
+faker>=18.0.0  # Fake data generation
+freezegun>=1.2.0  # Time mocking
+
+# Code quality (optional but recommended)
+pytest-timeout>=2.0.0
+pytest-randomly>=3.0.0  # Randomize test order
+
+# Performance testing
+pytest-benchmark>=4.0.0  # Benchmarking
+
+# Coverage reporting
+coverage>=7.0.0

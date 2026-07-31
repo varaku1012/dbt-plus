@@ -1,0 +1,247 @@
+version: 2
+
+sources:
+  - name: config
+    description: Configuration and control tables for ADLS to Snowflake loader
+    database: "{{ var('config_database', target.database) }}"
+    schema: "{{ var('config_schema', 'config') }}"
+    
+    tables:
+      - name: file_load_control
+        description: |
+          Metadata-driven control table that defines mappings from ADLS file patterns
+          to Snowflake target tables. Each row represents one mapping configuration.
+        
+        columns:
+          - name: mapping_id
+            description: Auto-incrementing primary key
+            tests:
+              - not_null
+              - unique
+          
+          - name: stage_name
+            description: Name of Snowflake external stage
+            tests:
+              - not_null
+          
+          - name: source_file_pattern
+            description: File pattern to match (supports wildcards)
+            tests:
+              - not_null
+          
+          - name: target_table_name
+            description: Base table name (without raw_/refined_ prefix)
+            tests:
+              - not_null
+          
+          - name: raw_schema
+            description: Schema for RAW zone table
+            tests:
+              - not_null
+          
+          - name: refined_schema
+            description: Schema for Refined zone table
+            tests:
+              - not_null
+          
+          - name: file_format
+            description: File format type (CSV, JSON, or PARQUET)
+            tests:
+              - not_null
+              - accepted_values:
+                  values: ['CSV', 'JSON', 'PARQUET']
+          
+          - name: load_mode
+            description: Load mode (FULL or INCREMENTAL)
+            tests:
+              - not_null
+              - accepted_values:
+                  values: ['FULL', 'INCREMENTAL']
+          
+          - name: collision_handling_strategy
+            description: Strategy for handling duplicate keys in RAW batch
+            tests:
+              - accepted_values:
+                  values: ['LAST_WRITE_WINS', 'FIRST_WRITE_WINS']
+          
+          - name: allow_schema_evolution
+            description: Whether to automatically add new columns from files
+            tests:
+              - not_null
+          
+          - name: enable_delete_detection
+            description: Whether to mark missing records as deleted in INCREMENTAL mode
+            tests:
+              - not_null
+          
+          - name: is_active
+            description: Whether mapping is active for processing
+            tests:
+              - not_null
+          
+          - name: priority_order
+            description: Processing order (lower numbers first)
+            tests:
+              - not_null
+        
+        tests:
+          - dbt_utils.unique_combination_of_columns:
+              combination_of_columns:
+                - stage_name
+                - stage_path
+                - source_file_pattern
+                - target_table_name
+                - raw_schema
+                - refined_schema
+              name: unique_control_table_composite_key
+      
+      - name: dbt_audit_log
+        description: |
+          Audit log table that tracks all load operations with detailed execution
+          metadata, idempotency tracking, and error information. One entry per file
+          (not per pattern) for file-level lineage.
+        
+        columns:
+          - name: audit_id
+            description: Auto-incrementing primary key
+            tests:
+              - not_null
+              - unique
+          
+          - name: run_id
+            description: Run identifier (format: pipeline_env_timestamp)
+            tests:
+              - not_null
+          
+          - name: mapping_id
+            description: Foreign key to file_load_control.mapping_id
+          
+          - name: source_file_pattern
+            description: Pattern from control table that matched this file
+          
+          - name: file_path
+            description: Full path to loaded file (resolved from pattern)
+            tests:
+              - not_null
+          
+          - name: etag_checksum
+            description: Checksum computed from file metadata (filename + size + last_modified)
+            tests:
+              - not_null
+          
+          - name: target_table_name
+            description: Target table name (without raw_/refined_ prefix)
+          
+          - name: zone
+            description: Data zone (RAW or REFINED)
+            tests:
+              - accepted_values:
+                  values: ['RAW', 'REFINED']
+          
+          - name: load_mode
+            description: Load mode (FULL or INCREMENTAL)
+            tests:
+              - accepted_values:
+                  values: ['FULL', 'INCREMENTAL']
+          
+          - name: execution_start_ts
+            description: Timestamp when load operation started
+          
+          - name: execution_end_ts
+            description: Timestamp when load operation completed
+          
+          - name: execution_duration_seconds
+            description: Duration of load operation in seconds
+          
+          - name: rows_read
+            description: Number of rows read from source file
+          
+          - name: rows_inserted
+            description: Number of rows inserted into target table
+          
+          - name: rows_updated
+            description: Number of rows updated in target table
+          
+          - name: rows_deleted
+            description: Number of rows marked as deleted
+          
+          - name: status
+            description: Load status (SUCCESS, FAILED, or SKIPPED)
+            tests:
+              - not_null
+              - accepted_values:
+                  values: ['SUCCESS', 'FAILED', 'SKIPPED']
+          
+          - name: skip_reason
+            description: Reason for skip (FILE_NOT_FOUND, ALREADY_LOADED, etc.)
+          
+          - name: idempotency_decision
+            description: Idempotency decision (SKIP_DUPLICATE, NEW_LOAD, etc.)
+            tests:
+              - accepted_values:
+                  values: ['SKIP_DUPLICATE', 'SKIP_LOAD_ONCE', 'FORCE_RELOAD', 'NEW_LOAD']
+          
+          - name: error_code
+            description: Snowflake error code (if applicable)
+          
+          - name: error_type
+            description: Error classification (CONFIG, VALIDATION, RUNTIME, DATA)
+            tests:
+              - accepted_values:
+                  values: ['CONFIG', 'VALIDATION', 'RUNTIME', 'DATA']
+          
+          - name: error_message
+            description: Error message with PII redacted
+      
+      - name: dbt_run_summary
+        description: |
+          Run-level summary table with aggregated metrics for observability
+          and monitoring. One row per run_id with counts and totals from audit log.
+        
+        columns:
+          - name: summary_id
+            description: Auto-incrementing primary key
+            tests:
+              - not_null
+              - unique
+          
+          - name: run_id
+            description: Run identifier (unique per execution)
+            tests:
+              - not_null
+              - unique
+          
+          - name: run_start_ts
+            description: Run start timestamp
+            tests:
+              - not_null
+          
+          - name: run_end_ts
+            description: Run end timestamp
+          
+          - name: execution_duration_seconds
+            description: Total duration of run in seconds
+          
+          - name: total_mappings
+            description: Total number of mappings processed
+          
+          - name: success_count
+            description: Number of successful loads
+          
+          - name: failed_count
+            description: Number of failed loads
+          
+          - name: skipped_count
+            description: Number of skipped loads
+          
+          - name: total_rows_read
+            description: Total rows read from all source files
+          
+          - name: total_rows_inserted
+            description: Total rows inserted across all target tables
+          
+          - name: total_rows_updated
+            description: Total rows updated across all target tables
+          
+          - name: total_rows_deleted
+            description: Total rows marked as deleted

@@ -1,0 +1,65 @@
+name: 'dbt_adls_snowflake_loader'
+version: '1.0.0'
+config-version: 2
+
+profile: 'dbt_adls_snowflake_loader'
+
+model-paths: ["models"]
+analysis-paths: ["analyses"]
+test-paths: ["tests"]
+seed-paths: ["seeds"]
+macro-paths: ["macros"]
+snapshot-paths: ["snapshots"]
+
+packages:
+  - package: dbt-labs/dbt_utils
+    version: 1.1.1
+
+clean-targets:
+  - "target"
+  - "dbt_packages"
+
+models:
+  dbt_adls_snowflake_loader:
+    raw:
+      +materialized: table
+      +schema: raw
+    refined:
+      +materialized: table
+      +schema: refined
+
+seeds:
+  dbt_adls_snowflake_loader:
+    +schema: config
+    initial_control_table:
+      +column_types:
+        mapping_id: number
+        stage_name: varchar(200)
+        stage_path: varchar(500)
+        source_file_pattern: varchar(500)
+        database_name: varchar(200)
+        raw_schema: varchar(200)
+        refined_schema: varchar(200)
+        target_table_name: varchar(200)
+        file_format: varchar(20)
+        file_format_options: variant
+        load_mode: varchar(20)
+        unique_key_columns: varchar(500)
+        collision_handling_strategy: varchar(20)
+        allow_schema_evolution: boolean
+        enable_delete_detection: boolean
+        load_once: boolean
+        last_loaded_ts: timestamp_ntz
+        etag_checksum: varchar(64)
+        force_reload: boolean
+        is_active: boolean
+        priority_order: number
+        dependency_tags: varchar(500)
+        group_tags: varchar(500)
+        created_ts: timestamp_ntz
+        updated_ts: timestamp_ntz
+
+vars:
+  # Default database for control tables
+  config_database: "{{ target.database }}"
+  config_schema: "config"
